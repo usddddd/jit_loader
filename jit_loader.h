@@ -7,7 +7,8 @@
 // into the generated code as immediates at build time.
 
 #include "pe_defs.h"
-#include <asmjit/asmjit.h>
+#include <asmjit/core.h>
+#include <asmjit/x86.h>
 #include <cstdint>
 
 // Signature of the JIT-generated loader function

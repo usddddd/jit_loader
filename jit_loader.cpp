@@ -69,10 +69,10 @@ JitLoaderFn JitLoaderBuilder::build(const pe::PeInfo& info) {
     // └──────────────────────────────────────────────────────┘
 
     CodeHolder code;
-    Error err = code.init(runtime_.environment(), runtime_.cpuFeatures());
-    if (err) {
+    Error err = code.init(Environment::host());
+    if (err != Error::kOk) {
         printf("[jit] CodeHolder::init failed: %s\n",
-               DebugUtils::errorAsString(err));
+               stringify_error(err));
         return nullptr;
     }
 
@@ -94,10 +94,10 @@ JitLoaderFn JitLoaderBuilder::build(const pe::PeInfo& info) {
     // │  when the label is eventually bound ("forward refs"). │
     // └──────────────────────────────────────────────────────┘
 
-    Label lbl_alloc_ok     = a.newLabel();
-    Label lbl_skip_reloc   = a.newLabel();
-    Label lbl_fail         = a.newLabel();
-    Label lbl_epilog       = a.newLabel();
+    Label lbl_alloc_ok     = a.new_label();
+    Label lbl_skip_reloc   = a.new_label();
+    Label lbl_fail         = a.new_label();
+    Label lbl_epilog       = a.new_label();
 
     // ┌──────────────────────────────────────────────────────┐
     // │  FUNCTION PROLOGUE — Windows x64 calling convention   │
@@ -202,7 +202,7 @@ JitLoaderFn JitLoaderBuilder::build(const pe::PeInfo& info) {
     // └──────────────────────────────────────────────────────┘
 
     {
-        Label lbl_copy_hdr = a.newLabel();
+        Label lbl_copy_hdr = a.new_label();
 
         a.mov(rsi, rbx);                // RSI = source  (raw_pe)
         a.mov(r10, rdi);                // R10 = dest    (image base)
@@ -340,12 +340,12 @@ JitLoaderFn JitLoaderBuilder::build(const pe::PeInfo& info) {
 
     JitLoaderFn fn = nullptr;
     err = runtime_.add(&fn, &code);
-    if (err) {
+    if (err != Error::kOk) {
         printf("[jit] runtime::add failed: %s\n",
-               DebugUtils::errorAsString(err));
+               stringify_error(err));
         return nullptr;
     }
 
-    code_size_ = code.codeSize();
+    code_size_ = code.code_size();
     return fn;
 }
