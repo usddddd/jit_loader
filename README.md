@@ -19,7 +19,8 @@ JitRuntime::add — Copies the generated code into executable memory and returns
 Building and testing
 bash
 # Configure and build (on Windows with MSVC)
-cmake -B build -G "Visual Studio 17 2022"
+Remove-Item -Path .\build\ -Recurse -Force
+cmake -B build -A x64
 cmake --build build --config Release
 
 # Or with Ninja
