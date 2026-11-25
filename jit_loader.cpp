@@ -285,7 +285,70 @@ JitLoaderFn JitLoaderBuilder::build(const pe::PeInfo& info) {
     }
 
     // ┌──────────────────────────────────────────────────────┐
-    // │  STEP 6 — Call the entry point                       │
+    // │  STEP 6 — Call TLS callbacks                         │
+    // │                                                      │
+    // │  The Windows loader invokes TLS callbacks BEFORE the │
+    // │  entry point.  The TLS directory (DataDirectory[9])  │
+    // │  contains AddressOfCallBacks — a VA pointing to a    │
+    // │  null-terminated array of callback function pointers.│
+    // │                                                      │
+    // │  Each callback has the same signature as DllMain:    │
+    // │    void NTAPI cb(PVOID hDll, DWORD reason, PVOID r)  │
+    // │                                                      │
+    // │  TLS callbacks are commonly used by protectors and   │
+    // │  anti-debug checks.  They must run AFTER relocations │
+    // │  (the VA fields in the TLS directory need patching)  │
+    // │  and AFTER imports (callbacks may call imported APIs).│
+    // │                                                      │
+    // │  Like the relocation check, this entire block is     │
+    // │  conditionally emitted at JIT-compile time — if the  │
+    // │  PE has no TLS directory, zero bytes of code are     │
+    // │  generated for this step.                            │
+    // └──────────────────────────────────────────────────────┘
+
+    if (info.has_tls) {
+        a.mov(rcx, rdi);                       // arg1 = image_base
+        a.mov(rdx, rbx);                       // arg2 = raw_pe
+        a.mov(rax, fn_addr(&call_tls_callbacks));
+        a.call(rax);
+    }
+
+    // ┌──────────────────────────────────────────────────────┐
+    // │  STEP 7 — Apply per-section memory protections       │
+    // │                                                      │
+    // │  Up until now the entire image is PAGE_EXECUTE_      │
+    // │  READWRITE — we needed write access to copy sections,│
+    // │  apply relocations, and fill the IAT.                │
+    // │                                                      │
+    // │  Now we walk each section's Characteristics flags    │
+    // │  and call VirtualProtect to set the final protection:│
+    // │                                                      │
+    // │   .text  → E+R    (PAGE_EXECUTE_READ)               │
+    // │   .rdata → R      (PAGE_READONLY)                   │
+    // │   .data  → R+W    (PAGE_READWRITE)                  │
+    // │   .reloc → R      (PAGE_READONLY)                   │
+    // │   headers → R     (PAGE_READONLY)                   │
+    // │                                                      │
+    // │  This matches what the real Windows loader does, and │
+    // │  prevents accidental writes to code or read-only     │
+    // │  data.  It's also required for DEP compliance.       │
+    // │                                                      │
+    // │  This MUST happen after TLS callbacks (they may need │
+    // │  to write to sections that will become read-only)    │
+    // │  and before the entry point.                         │
+    // └──────────────────────────────────────────────────────┘
+
+    a.mov(rcx, rdi);                           // arg1 = image_base
+    a.mov(rdx, rbx);                           // arg2 = raw_pe
+    a.mov(rax, fn_addr(&apply_section_protections));
+    a.call(rax);
+
+    // apply_section_protections returns 1 on success, 0 on failure
+    a.test(eax, eax);
+    a.jz(lbl_fail);
+
+    // ┌──────────────────────────────────────────────────────┐
+    // │  STEP 8 — Call the entry point                       │
     // │                                                      │
     // │  For DLLs:  DllMain(hinstDLL, DLL_PROCESS_ATTACH, 0)│
     // │  For EXEs:  the entry point receives no arguments    │

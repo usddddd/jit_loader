@@ -20,3 +20,16 @@ void apply_relocations(void* image_base, const uint8_t* raw_pe, int64_t delta);
 // and fill the IAT with resolved addresses via GetProcAddress.
 // Returns 1 on success, 0 on failure.
 int resolve_imports(void* image_base, const uint8_t* raw_pe);
+
+// Walk the TLS callback array and invoke each one with
+// DLL_PROCESS_ATTACH.  Must be called AFTER relocations so the
+// VA-based AddressOfCallBacks field has been patched.
+void call_tls_callbacks(void* image_base, const uint8_t* raw_pe);
+
+// Set each section's page protection to match its Characteristics
+// flags (R/W/X).  Must be called AFTER all modifications to the
+// mapped image are complete (sections copied, relocations applied,
+// imports resolved), since VirtualProtect will remove write access
+// from read-only sections.
+// Returns 1 on success, 0 if any VirtualProtect call fails.
+int apply_section_protections(void* image_base, const uint8_t* raw_pe);

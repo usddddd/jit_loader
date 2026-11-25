@@ -26,6 +26,7 @@ constexpr uint16_t REL_BASED_DIR64    = 10;  // 64-bit patch (the common one)
 // ── Data directory indices ─────────────────────────────────────
 constexpr uint32_t DIR_ENTRY_IMPORT    = 1;
 constexpr uint32_t DIR_ENTRY_BASERELOC = 5;
+constexpr uint32_t DIR_ENTRY_TLS       = 9;
 
 // ── File header characteristic ─────────────────────────────────
 constexpr uint16_t IMAGE_FILE_DLL = 0x2000;
@@ -125,6 +126,20 @@ struct BaseRelocation {
     // Followed by uint16_t entries: (type << 12) | offset_within_page
 };
 
+// ── TLS directory (Thread Local Storage) ──────────────────────
+// Located via DataDirectory[9].  The AddressOfCallBacks field is
+// a VA (not RVA!) pointing to a null-terminated array of callback
+// function pointers.  Relocations fix up these VAs if the image
+// is loaded at a different base.
+struct TlsDirectory64 {
+    uint64_t StartAddressOfRawData;
+    uint64_t EndAddressOfRawData;
+    uint64_t AddressOfIndex;
+    uint64_t AddressOfCallBacks;   // VA → null-terminated PIMAGE_TLS_CALLBACK[]
+    uint32_t SizeOfZeroFill;
+    uint32_t Characteristics;      // Alignment flags (upper 4 bits of 0x00F00000)
+};
+
 #pragma pack(pop)
 
 // ── Parsed PE info ─────────────────────────────────────────────
@@ -137,6 +152,7 @@ struct PeInfo {
     uint16_t num_sections;
     bool     has_relocations;
     bool     has_imports;
+    bool     has_tls;           // TLS directory present (callbacks to invoke)
     bool     is_dll;
     bool     is_valid;          // Set to true if parsing succeeded
 };
@@ -178,6 +194,10 @@ inline PeInfo parse_pe(const uint8_t* data, size_t size) {
     if (nt->OptionalHeader.NumberOfRvaAndSizes > DIR_ENTRY_IMPORT) {
         auto& dir = nt->OptionalHeader.DataDirectory[DIR_ENTRY_IMPORT];
         info.has_imports = dir.VirtualAddress != 0 && dir.Size != 0;
+    }
+    if (nt->OptionalHeader.NumberOfRvaAndSizes > DIR_ENTRY_TLS) {
+        auto& dir = nt->OptionalHeader.DataDirectory[DIR_ENTRY_TLS];
+        info.has_tls = dir.VirtualAddress != 0 && dir.Size != 0;
     }
 
     info.is_valid = true;

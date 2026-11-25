@@ -99,6 +99,144 @@ void apply_relocations(void* image_base, const uint8_t* raw_pe, int64_t delta) {
     }
 }
 
+// ── characteristics_to_protect ─────────────────────────────────
+// Map PE section characteristic flags to Windows page protection
+// constants.  The PE format stores permissions as a bitmask
+// (IMAGE_SCN_MEM_READ | _WRITE | _EXECUTE), while VirtualProtect
+// uses enumerated constants (PAGE_READONLY, PAGE_READWRITE, etc.).
+//
+// This mapping table covers all 8 combinations:
+//
+//   E R W → PAGE_EXECUTE_READWRITE    (0x40)
+//   E R   → PAGE_EXECUTE_READ         (0x20)
+//   E   W → PAGE_EXECUTE_READWRITE    (0x40) *
+//   E     → PAGE_EXECUTE              (0x10)
+//     R W → PAGE_READWRITE            (0x04)
+//     R   → PAGE_READONLY             (0x02)
+//       W → PAGE_READWRITE            (0x04) *
+//         → PAGE_NOACCESS             (0x01)
+//
+//   * Windows has PAGE_EXECUTE_WRITECOPY / PAGE_WRITECOPY but
+//     those require a file mapping; we use RW/ERW as the fallback.
+
+static DWORD characteristics_to_protect(uint32_t chars) {
+    bool exec  = (chars & SCN_MEM_EXECUTE) != 0;
+    bool read  = (chars & SCN_MEM_READ)    != 0;
+    bool write = (chars & SCN_MEM_WRITE)   != 0;
+
+    if (exec && write) return PAGE_EXECUTE_READWRITE;  // E+W (±R)
+    if (exec && read)  return PAGE_EXECUTE_READ;        // E+R
+    if (exec)          return PAGE_EXECUTE;              // E only
+    if (write)         return PAGE_READWRITE;            // W (±R)
+    if (read)          return PAGE_READONLY;             // R only
+    return PAGE_NOACCESS;                                // nothing
+}
+
+// ── apply_section_protections ─────────────────────────────────
+// After all modifications to the mapped image are complete, walk
+// the section table and call VirtualProtect on each section to
+// set its final page protection.  This is the last step before
+// calling the entry point — once applied, read-only sections
+// (like .rdata) lose write access and import tables become
+// non-writable.
+//
+// The headers page gets PAGE_READONLY since nothing should modify
+// it after loading.
+
+int apply_section_protections(void* image_base, const uint8_t* raw_pe) {
+    auto*    nt       = get_nt_headers(raw_pe);
+    auto*    sections = get_first_section(raw_pe);
+    uint16_t count    = nt->FileHeader.NumberOfSections;
+    auto*    base     = static_cast<uint8_t*>(image_base);
+    DWORD    old_prot = 0;
+
+    // Protect the PE headers (DOS header through section table)
+    if (!VirtualProtect(base, nt->OptionalHeader.SizeOfHeaders,
+                        PAGE_READONLY, &old_prot)) {
+        printf("[protect] failed to protect headers (err=%lu)\n",
+               GetLastError());
+        return 0;
+    }
+
+    // Protect each section according to its characteristics
+    for (uint16_t i = 0; i < count; i++) {
+        const auto& sec = sections[i];
+
+        // VirtualSize tells us the actual mapped extent; use it
+        // rather than SizeOfRawData which may be smaller (padding)
+        // or larger (file alignment).
+        uint32_t size = sec.VirtualSize;
+        if (size == 0)
+            continue;
+
+        DWORD prot = characteristics_to_protect(sec.Characteristics);
+
+        if (!VirtualProtect(base + sec.VirtualAddress, size,
+                            prot, &old_prot)) {
+            char name[9] = {};
+            memcpy(name, sec.Name, 8);
+            printf("[protect] VirtualProtect failed on section '%s' "
+                   "(prot=0x%lX, err=%lu)\n",
+                   name, prot, GetLastError());
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// ── call_tls_callbacks ────────────────────────────────────────
+// The TLS directory (DataDirectory[9]) contains an
+// AddressOfCallBacks field — a VA pointing to a null-terminated
+// array of function pointers.  Each callback has the same
+// signature as DllMain:
+//
+//   void NTAPI TlsCallback(PVOID DllHandle, DWORD Reason, PVOID Reserved)
+//
+// Callbacks must be invoked AFTER relocations (the VAs in the
+// TLS directory get patched by the relocation pass) and AFTER
+// imports are resolved (callbacks may call imported functions).
+// They run BEFORE the entry point, matching the Windows loader's
+// order: TLS callbacks → DllMain/WinMain.
+
+// Typedef matching the TLS callback signature
+using TlsCallbackFn = void (__stdcall *)(void* dll_handle,
+                                          uint32_t reason,
+                                          void* reserved);
+
+void call_tls_callbacks(void* image_base, const uint8_t* raw_pe) {
+    auto* nt = get_nt_headers(raw_pe);
+
+    if (nt->OptionalHeader.NumberOfRvaAndSizes <= DIR_ENTRY_TLS)
+        return;
+
+    auto& dir = nt->OptionalHeader.DataDirectory[DIR_ENTRY_TLS];
+    if (dir.VirtualAddress == 0 || dir.Size == 0)
+        return;
+
+    auto* base = static_cast<uint8_t*>(image_base);
+    auto* tls  = reinterpret_cast<TlsDirectory64*>(
+        base + dir.VirtualAddress);
+
+    // AddressOfCallBacks is a VA (not RVA).  After relocations
+    // have been applied, this VA points to the correct location
+    // within the mapped image.
+    if (tls->AddressOfCallBacks == 0)
+        return;
+
+    // The callback array is a null-terminated list of function VAs
+    auto** callbacks = reinterpret_cast<TlsCallbackFn*>(
+        tls->AddressOfCallBacks);
+
+    for (int i = 0; callbacks[i] != nullptr; i++) {
+        printf("[tls] invoking callback %d at %p\n",
+               i, reinterpret_cast<void*>(callbacks[i]));
+        callbacks[i](image_base,
+                     1,         // DLL_PROCESS_ATTACH
+                     nullptr);  // Reserved = NULL (dynamic load)
+    }
+}
+
 // ── resolve_imports ────────────────────────────────────────────
 // Walk the import directory (a null-terminated array of descriptors).
 // For each DLL: load it, then walk INT/IAT in parallel, resolving
