@@ -63,8 +63,8 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    printf("[+] JIT loader ready — %zu bytes of machine code\n",
-           builder.code_size());
+    printf("[+] JIT loader ready -- %zu bytes of machine code\n",
+        builder.code_size());
 
     // ── Execute ────────────────────────────────────────────
     printf("[*] Loading PE...\n");
